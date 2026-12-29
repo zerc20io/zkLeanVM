@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.28;
+pragma solidity ^0.8.39;
 import { KoalaBearExt5 } from "./KoalaBearExt5.sol";
 
 library KoalaBearPackedField {
@@ -27,11 +27,10 @@ library KoalaBearPackedField {
     /// the packed sum has no carries between lanes (and the low 96 bits are ignored, as in
     /// the product); o_i = (2*m_i + 2p + [i == 0] - s_i) mod p is then
     /// the canonical value of 1 - a - b + 2ab and is nonnegative before the MOD.
-    /// Round 3: the 2p + [i == 0] of lanes 0, 2, 3, 4 is folded into their bias, which is doubled
-    /// with m_i: bias p*2^35 + p (+ (p+1)/2 in lane 0, since 2 * (p+1)/2 = p + 1 = 1 mod p), so
-    /// those numerators are 2*m_i' - s_i with m_i' >= p*2^35 - 4(p-1)^2 > 2^65; lane 1 (no bias) keeps
-    /// + 2p. Lane 3 is reduced in place at bit 128 and c4 comes from W, as in _mulPacked.
-    /// Identical to the previous version for every a, b with all lanes < 2^31 (any low 96 bits).
+    /// Lanes 0, 2, 3 and 4 fold p into the product bias p*2^35 before doubling. Lane 0 also
+    /// folds in (p+1)/2, which doubles to 1 mod p. Lane 1 has no product bias and needs 4p
+    /// to cover all 31-bit inputs, since s_1 can exceed 2p even when m_1 is zero.
+    /// Lane 3 is reduced in place at bit 128 and c4 comes from W, as in _mulPacked.
     function eq(uint256 a, uint256 pointValue) internal pure returns (uint256 out) {
         assembly ("memory-safe") {
             let bo := and(shr(128, pointValue), 0xffffffff00000000ffffffff00000000ffffffff)
@@ -54,7 +53,7 @@ library KoalaBearPackedField {
                         192,
                         mod(
                             sub(
-                                add(shl(1, add(c6, shr(192, cross))), 0xfe000002),
+                                add(shl(1, add(c6, shr(192, cross))), 0x1fc000004),
                                 and(0xffffffff, shr(96, s))
                             ),
                             0x7f000001
@@ -88,7 +87,10 @@ library KoalaBearPackedField {
                                     1,
                                     add(
                                         shl(128, sub(add(c8, 0x3f80000087f000001), c6)),
-                                        and(0xffffffffffffffff00000000000000000000000000000000, cross)
+                                        and(
+                                            0xffffffffffffffff00000000000000000000000000000000,
+                                            cross
+                                        )
                                     )
                                 ),
                                 and(shl(96, s), 0xffffffff00000000000000000000000000000000)
@@ -101,7 +103,10 @@ library KoalaBearPackedField {
                                 sub(
                                     shl(
                                         1,
-                                        sub(add(sub(shr(64, W), shl(64, c2)), 0x3f80000087f000001), c7)
+                                        sub(
+                                            add(sub(shr(64, W), shl(64, c2)), 0x3f80000087f000001),
+                                            c7
+                                        )
                                     ),
                                     and(s, 0xffffffff)
                                 ),

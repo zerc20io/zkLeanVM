@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.28;
+pragma solidity ^0.8.39;
 
 import { LeanVmTwoCommitmentExecution as Execution } from "./LeanVmTwoCommitmentExecution.sol";
 import { LeanVmGroupedExecution as Grouped } from "./LeanVmGroupedExecution.sol";
@@ -39,22 +39,26 @@ contract LeanVmGroupedTerminalVerifier {
         uint256[8] liftedCapacity;
     }
 
-    /// @dev Runs `LeanVmExecutionClaims.claimProof` on this call's own arguments: forwards the
-    /// calldata of `verify` unchanged behind the other selector, so both contracts decode the
-    /// same bytes. Bubbles a revert.
-    /// The returned `Claimed` is decoded in place: its ABI encoding (from solc's encoder in
+    /// @dev Internal calls to verify can have a different outer ABI. Reuse the calldata
+    /// behind a fresh tuple head so its two offsets always refer to the actual arguments.
+    /// The returned `Claimed` is decoded in place: its ABI encoding (from the encoder in
     /// EXECUTION_CLAIMS) already lays out every array, `bytes` and static array as memory does,
     /// so the returndata is copied once and each offset is turned into a pointer where it lies.
     /// Only the `Claimed` and `Layout` heads, whose memory form differs, are allocated.
-    function claimProof() private view returns (Grouped.Claimed memory claimed) {
+    function claimProof(Program calldata pinned, Proof calldata proof)
+        private
+        view
+        returns (Grouped.Claimed memory claimed)
+    {
         address target = address(EXECUTION_CLAIMS);
         bytes4 selector = ILeanVmExecutionClaims.claimProof.selector;
         assembly ("memory-safe") {
             let raw := mload(0x40)
             mstore(raw, selector)
-            let size := sub(calldatasize(), 4)
-            calldatacopy(add(raw, 4), 4, size)
-            if iszero(staticcall(gas(), target, raw, add(size, 4), 0, 0)) {
+            mstore(add(raw, 4), add(64, pinned))
+            mstore(add(raw, 36), add(64, proof))
+            calldatacopy(add(raw, 68), 0, calldatasize())
+            if iszero(staticcall(gas(), target, raw, add(68, calldatasize()), 0, 0)) {
                 returndatacopy(raw, 0, returndatasize())
                 revert(raw, returndatasize())
             }
@@ -115,7 +119,20 @@ contract LeanVmGroupedTerminalVerifier {
         returns (bytes32 programId)
     {
         Program memory program = pinned;
-        Grouped.Claimed memory claimed = claimProof();
+        // The offsets of `transcript`, `openings`, `sparkPoint` and `liftPoint`. solc reads the
+        // offset of a member of a calldata struct as a signed number, so a negative one is
+        // accepted. It can name bytes before the calldata, where `verify` reads an empty array
+        // and, behind the head `claimProof` prepends, EXECUTION_CLAIMS reads that head. (The
+        // offsets inside `pinned` are checked by the copy to memory above.)
+        uint256 offsets;
+        assembly ("memory-safe") {
+            offsets := or(
+                or(calldataload(proof), calldataload(add(proof, 0x20))),
+                or(calldataload(add(proof, 0x140)), calldataload(add(proof, 0x180)))
+            )
+        }
+        require(offsets < 1 << 64, "PROOF_OFFSET");
+        Grouped.Claimed memory claimed = claimProof(pinned, proof);
         Execution.FixedProgramClaims memory claims = Execution.FixedProgramClaims({
             sparkPoint: proof.sparkPoint,
             sparkValue: proof.sparkValue,
